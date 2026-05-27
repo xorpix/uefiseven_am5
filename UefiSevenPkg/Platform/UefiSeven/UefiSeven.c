@@ -1005,6 +1005,7 @@ UefiMain (
           if ((FileInfo->Attribute & EFI_FILE_DIRECTORY) == 0) {
             mLogToFile = TRUE;
           }
+          FreePool (FileInfo);
         }
       }
       FreePool (LogFilePath);

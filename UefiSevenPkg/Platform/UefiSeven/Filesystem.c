@@ -310,10 +310,10 @@ FileWrite (
       // Write if its not directory.
       if ((FileInfo->Attribute & EFI_FILE_DIRECTORY) == 0) {
         RequestedFile->Write (RequestedFile, &BufferSize, Buffer);
-        RequestedFile->Close (RequestedFile);
       }
       FreePool (FileInfo);
     }
+    RequestedFile->Close (RequestedFile);
     return TRUE;
   }
 }
@@ -430,7 +430,7 @@ CheckBootMgrGuid (
 
   Status = EFI_UNSUPPORTED;
 
-  if ((ImageBase == NULL) || (ImageSize == 0)) {
+  if ((ImageBase == NULL) || (ImageSize < sizeof (EFI_GUID))) {
     return Status;
   }
 
@@ -471,9 +471,18 @@ Launch (
   //
   FilePathOnDevice      = FileDevicePath (mUefiSevenImageInfo->DeviceHandle, FilePath);
   FilePathOnDeviceText  = ConvertDevicePathToText (FilePathOnDevice, TRUE, FALSE);
+  FileImageHandle       = NULL;
   Status = gBS->LoadImage (TRUE, mUefiSevenImage, FilePathOnDevice, NULL, 0, &FileImageHandle);
   if (EFI_ERROR (Status)) {
     PrintError (L"Unable to load '%s' (error: %r)\n", FilePathOnDeviceText, Status);
+    if (FilePathOnDeviceText != NULL) {
+      FreePool (FilePathOnDeviceText);
+    }
+    /* On failure path only: LoadImage did not retain a reference. */
+    if (FilePathOnDevice != NULL) {
+      FreePool (FilePathOnDevice);
+    }
+    return Status;
   } else {
     PrintDebug (L"Loaded '%s'\n", FilePathOnDeviceText);
     PrintDebug (L"Addresss behind FileImageHandle=%x\n", FileImageHandle);
@@ -481,6 +490,11 @@ Launch (
   if (FilePathOnDeviceText != NULL) {
     FreePool (FilePathOnDeviceText);
   }
+  /* IMPORTANT: do NOT FreePool(FilePathOnDevice) on the success path.
+   * The UEFI spec leaves ownership ambiguous and at least some firmwares
+   * store the pointer (not a copy) into EFI_LOADED_IMAGE_PROTOCOL.FilePath.
+   * Freeing it can leave bootmgfw with a dangling self-FilePath, which
+   * manifests as a hang during driver loading after winload takes over. */
 
   //
   // Make sure this is a valid EFI loader and fill in the options.

@@ -61,7 +61,9 @@ RestoreGopModeInfoIfSaved (
     return;
   }
 
-  PrintDebug (L"Restoring GOP mode info before ExitBootServices\n");
+  /* NOTE: do NOT call PrintDebug here. This may execute from inside
+   * RestoreGopModeInfoIfSavedSilent() at ExitBootServices time when
+   * gST->ConOut may already be invalid on some firmwares. */
   mSavedGopMode.Gop->Mode->Info->HorizontalResolution = mSavedGopMode.HorizontalResolution;
   mSavedGopMode.Gop->Mode->Info->VerticalResolution   = mSavedGopMode.VerticalResolution;
   mSavedGopMode.Gop->Mode->Info->PixelFormat          = mSavedGopMode.PixelFormat;
@@ -175,14 +177,17 @@ InitializeDisplay (
           if (!EFI_ERROR (Status)) {
             if (mDisplayInfo.GOP->Mode->FrameBufferBase > MAX_UINT32) {
               PrintDebug (L"Mode %u framebuffer base above 4GB (%lx); trying other modes\n", ModeIndex, mDisplayInfo.GOP->Mode->FrameBufferBase);
+              FreePool (ModeInfo);
               continue;
             }
 
             PrintDebug (L"Switched GOP to mode %u (%ux%u, PixelFormat=%u)\n",
               ModeIndex, ModeInfo->HorizontalResolution, ModeInfo->VerticalResolution, ModeInfo->PixelFormat);
+            FreePool (ModeInfo);
             break;
           }
         }
+        FreePool (ModeInfo);
       }
     }
 
@@ -363,6 +368,9 @@ SwitchVideoMode (
           )
         {
           MatchFound = TRUE;
+          /* Free the QueryMode allocation before any continue / break / goto. */
+          FreePool (ModeInfo);
+          ModeInfo = NULL;
           Status = mDisplayInfo.GOP->SetMode (mDisplayInfo.GOP, i);
           if (EFI_ERROR (Status)) {
             PrintError (L"Failed to switch to Mode %u with desired %ux%u resolution.\n", i, Width, Height);
@@ -375,14 +383,21 @@ SwitchVideoMode (
             PrintDebug (L"Set mode %u with desired %ux%u resolution.\n", i, Width, Height);
             goto Exit;
           }
+          continue; /* tried this candidate; don't fall through to FreePool below */
         }
       }
+      /* No match this iteration: free the QueryMode buffer. */
+      FreePool (ModeInfo);
+      ModeInfo = NULL;
     }
   }
 
   if (MatchFound) {
-    // Candidates existed but were not usable; restore original mode.
+    /* Candidates matched the resolution but none could be cleanly applied
+     * (SetMode failed, or framebuffer base was above 4 GB). Restore the
+     * original mode and report failure rather than a misleading status. */
     (VOID)mDisplayInfo.GOP->SetMode (mDisplayInfo.GOP, OriginalMode);
+    Status = EFI_DEVICE_ERROR;
   }
 
 Exit:
@@ -547,6 +562,7 @@ PrintVideoInfo (
             ModeInfo->PixelInformation.BlueMask,
             ModeInfo->PixelInformation.ReservedMask);
         }
+        FreePool (ModeInfo);
       }
     }
   }
