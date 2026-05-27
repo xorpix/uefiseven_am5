@@ -72,10 +72,36 @@ InterruptHandlerEntry:
   cmp        ah, 0x00
   je         SetModeLegacy
 
+  cmp        ah, 0x0f
+  je         GetCurrentVideoMode
+
   DebugLog   StrUnknownFunction
 
+  ; Unknown INT 10h function: return "function call failed" rather than hanging.
+  jmp        Unsupported
+
 Hang:
+  ; Retained as a labelled safety net but no longer reachable from any path.
   jmp        Hang
+
+
+GetCurrentVideoMode:
+  ; Function 0Fh: Get Current Video Mode
+  ; Inputs:
+  ;   AH    = 0x0F
+  ; Outputs:
+  ;   AH    = number of character columns
+  ;   AL    = display mode (see AH=0x00)
+  ;   BH    = active display page
+  ; Notes:
+  ;   VGA.SYS calls this early to confirm INT 10h works; returning failure
+  ;   here makes safe-mode boot abandon the framebuffer. Report 80-column
+  ;   mode 3 (the standard text mode) on display page 0.
+  DebugLog   StrGetCurrentVideoMode
+  mov        ah, 80       ; 80 character columns
+  mov        al, 0x03     ; mode 3 (standard 80x25 text)
+  mov        bh, 0        ; display page 0
+  iret
 
 
 GetInfo:
@@ -129,7 +155,14 @@ GetModeInfo:
 
   DebugLog   StrUnknownMode
 
-  jmp        Hang
+  ; Unknown VBE mode: restore stack and return "function call failed" (AX=0x014F).
+  ; Hanging here freezes safe-mode boot when VGA.SYS probes standard VBE modes.
+  pop        cx
+  pop        si
+  pop        ds
+  pop        di
+  pop        es
+  jmp        Unsupported
 GetKnownModeInfo1:
   push       cs
   pop        ds           ; load the code segment address to DS
@@ -170,7 +203,11 @@ SetMode:
 
   DebugLog   StrUnknownMode
 
-  jmp        Hang
+  ; Unknown VBE mode: restore stack and return "function call failed" (AX=0x014F).
+  ; Hanging here freezes safe-mode boot when VGA.SYS attempts unsupported modes.
+  pop        ax
+  pop        dx
+  jmp        Unsupported
 SetKnownMode1:
   ; everything is done by the efi shim
   pop        ax           ; restore registers from stack
@@ -235,7 +272,9 @@ SetModeLegacy:
   cmp        al, 0x12     ; 80x30 chars @ 640x480x256
   je         SetKnownModeLegacy2
   DebugLog   StrUnknownMode
-  jmp        Hang
+  ; Unknown legacy mode: return without claiming success and without hanging.
+  ; Leaves AL untouched so VGA.SYS detects the mode wasn't applied.
+  iret
 SetKnownModeLegacy1:
   mov        al, 0x30     ; return success value
   jmp        SetModeLegacyDone
@@ -347,6 +386,9 @@ StrGetPmCapabilities:
 
 StrReadEdid:
   db 'ReadEdid', 0x0a, 0
+
+StrGetCurrentVideoMode:
+  db 'GetCurrentVideoMode', 0x0a, 0
 
 StrInterruptHandlerEntry:
   db 'InterruptHandlerEntry', 0x0a, 0
